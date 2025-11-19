@@ -1,1 +1,651 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Astro-Dodge - Touch Game</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* General styling for a full-screen, dark space theme */
+        html, body {
+            height: 100%;
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Inter', sans-serif;
+            touch-action: none; /* Prevent default touch behavior (like scrolling/zooming) */
+        }
+        body {
+            background-color: #0f172a; /* Slate-900 for dark space background */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
 
+        /* Container for the game and controls */
+        #gameContainer {
+            position: relative;
+            width: 100%;
+            max-width: 600px;
+            height: 95vh;
+            max-height: 800px;
+            border: 4px solid #3b82f6; /* Blue border for sci-fi feel */
+            border-radius: 12px;
+            box-shadow: 0 0 40px rgba(59, 130, 246, 0.5);
+            overflow: hidden;
+            background-color: #020617; /* Darkest slate for game area */
+        }
+        
+        /* Canvas styling */
+        #gameCanvas {
+            display: block;
+            background-color: transparent;
+        }
+
+        /* Sci-fi Neon Glow Effect */
+        .neon-glow-title {
+            text-shadow: 
+                0 0 5px #facc15, 
+                0 0 10px #facc15, 
+                0 0 20px #f59e0b, 
+                0 0 40px #d97706;
+        }
+        .neon-glow-score {
+            text-shadow: 
+                0 0 4px #bae6fd, 
+                0 0 8px #38bdf8, 
+                0 0 12px #0ea5e9;
+        }
+
+        /* Message box for Game Over/Start */
+        .message-box {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: rgba(30, 41, 59, 0.95);
+            border: 2px solid #3b82f6;
+            padding: 2rem;
+            border-radius: 12px;
+            text-align: center;
+            color: white;
+            z-index: 100;
+            box-shadow: 0 0 20px rgba(59, 130, 246, 0.8);
+        }
+
+        /* Button styling */
+        .game-button {
+            padding: 0.75rem 2rem;
+            margin-top: 1rem;
+            background-color: #3b82f6;
+            color: white;
+            font-weight: bold;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background-color 0.2s, transform 0.1s;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.2);
+        }
+        .game-button:hover {
+            background-color: #2563eb;
+        }
+        .game-button:active {
+            transform: scale(0.98);
+        }
+        
+        /* Health Bar Overlay */
+        #bossHealthBar {
+            position: absolute;
+            top: 10px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 80%;
+            max-width: 400px;
+            height: 20px;
+            background-color: rgba(0, 0, 0, 0.5);
+            border: 2px solid #ef4444; /* Red border */
+            border-radius: 4px;
+            overflow: hidden;
+            z-index: 50;
+            display: none; /* Initially hidden */
+        }
+        #bossHealthFill {
+            height: 100%;
+            width: 100%; /* Default 100% */
+            background-color: #ef4444; /* Red */
+            transition: width 0.1s linear;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas"></canvas>
+        
+        <!-- Boss Health Bar -->
+        <div id="bossHealthBar">
+            <div id="bossHealthFill"></div>
+        </div>
+
+        <!-- Game Over/Start Screen Message Box -->
+        <div id="messageBox" class="message-box">
+            <h2 class="text-3xl font-bold mb-4 text-yellow-400 neon-glow-title">ASTRO-DODGE</h2>
+            <p class="text-lg mb-4">Tap and drag the screen to move your ship. Tap anywhere else to fire!</p>
+            <p class="text-sm mb-4">Dodge asteroids up to 50k points, then prepare for the boss!</p>
+            <button id="startButton" class="game-button">START GAME</button>
+        </div>
+        
+        <!-- UI Overlay for Score -->
+        <div class="absolute top-4 left-4 p-2 bg-gray-900/70 text-white rounded-lg font-mono text-xl z-50">
+            Score: <span id="scoreDisplay" class="neon-glow-score">0</span>
+        </div>
+    </div>
+
+    <script>
+        // Use an IIFE for encapsulation and scope safety
+        (function() {
+            // --- Core Game Setup & DOM Elements ---
+            const container = document.getElementById('gameContainer');
+            const canvas = document.getElementById('gameCanvas');
+            const ctx = canvas.getContext('2d');
+            const messageBox = document.getElementById('messageBox');
+            const startButton = document.getElementById('startButton');
+            const scoreDisplay = document.getElementById('scoreDisplay');
+            const bossHealthBar = document.getElementById('bossHealthBar');
+            const bossHealthFill = document.getElementById('bossHealthFill');
+            
+            // --- Global State Variables ---
+            let animationFrameId = null;
+            let gameState = 'START'; // START, PLAYING, BOSS_FIGHT, GAME_OVER
+            let score = 0;
+            let lastTime = 0;
+            let accumulator = 0;
+            const step = 1000 / 60; // Fixed 60 FPS update rate
+            
+            // New: Player Fire Cooldown
+            let lastFireTime = 0;
+            const FIRE_COOLDOWN = 0.2; // 0.2 seconds between shots
+            const BASE_SCORE_RATE = 1000; // New: 1000 points per second
+            
+            // --- Game Objects ---
+            const player = {
+                x: 0, y: 0, radius: 15, color: '#38bdf8', velocity: { x: 0, y: 0 }
+            };
+
+            let asteroids = [];
+            let stars = []; 
+            let trail = []; 
+            let playerBullets = []; // Player projectiles
+            let bossBullets = [];   // Boss projectiles
+
+            // New: Asteroid density adjusted for increased difficulty
+            let asteroidSpawnInterval = 500; // Decreased from 1000ms
+            let lastAsteroidSpawn = 0;
+            let maxAsteroids = 15; // Increased from 10
+            
+            // --- Boss Fight State ---
+            let BOSS_MAX_HEALTH = 500; 
+            let nextBossScore = 50000;
+            let isBossActive = false;
+            let boss = null;
+            let lastBossFireTime = 0;
+            const BOSS_FIRE_RATE = 0.5; // Fire every 0.5 seconds
+
+            // --- Utility Functions ---
+
+            /**
+             * Initializes the starfield and sets the canvas size.
+             */
+            function resizeCanvas() {
+                canvas.width = container.clientWidth;
+                canvas.height = container.clientHeight;
+                
+                player.x = canvas.width / 2;
+                player.y = canvas.height - 50;
+                
+                stars = [];
+                for (let i = 0; i < 100; i++) {
+                    stars.push({
+                        x: Math.random() * canvas.width,
+                        y: Math.random() * canvas.height,
+                        radius: Math.random() * 1.5 + 0.5,
+                        opacity: Math.random() * 0.8 + 0.2,
+                        speed: Math.random() * 5 + 1
+                    });
+                }
+            }
+
+            function showMessage(title, text, buttonText) {
+                messageBox.querySelector('h2').textContent = title;
+                messageBox.querySelector('p').textContent = text;
+                startButton.textContent = buttonText;
+                messageBox.style.display = 'block';
+            }
+
+            // --- Game State Management ---
+
+            function startGame() {
+                gameState = 'PLAYING';
+                score = 0;
+                nextBossScore = 50000; // Reset boss trigger
+                asteroids = [];
+                trail = []; 
+                playerBullets = [];
+                bossBullets = [];
+                isBossActive = false;
+                boss = null;
+                bossHealthBar.style.display = 'none';
+                lastFireTime = 0; // Reset fire cooldown on start
+
+                player.x = canvas.width / 2;
+                player.y = canvas.height - 50;
+                player.velocity = { x: 0, y: 0 };
+                messageBox.style.display = 'none';
+
+                if (animationFrameId !== null) {
+                    cancelAnimationFrame(animationFrameId);
+                }
+                
+                lastTime = performance.now(); 
+                accumulator = 0;
+                animationFrameId = requestAnimationFrame(gameLoop);
+            }
+
+            function gameOver() {
+                gameState = 'GAME_OVER';
+                cancelAnimationFrame(animationFrameId);
+                bossHealthBar.style.display = 'none';
+                showMessage(
+                    'GAME OVER', 
+                    `You survived for a final score of ${score}! Your ship was destroyed.`, 
+                    'RESTART'
+                );
+            }
+
+            function startBossFight() {
+                gameState = 'BOSS_FIGHT';
+                isBossActive = true;
+                BOSS_MAX_HEALTH = 500 + (score / 50000) * 50; // Slight health increase per fight
+                boss = {
+                    x: canvas.width / 2,
+                    y: 70,
+                    width: 100,
+                    height: 50,
+                    health: BOSS_MAX_HEALTH,
+                    color: '#dc2626' // Red
+                };
+                bossHealthBar.style.display = 'block';
+                // Clear any remaining asteroids
+                asteroids = [];
+            }
+
+            function endBossFight() {
+                gameState = 'PLAYING';
+                isBossActive = false;
+                boss = null;
+                bossBullets = []; // Clear boss projectiles
+                playerBullets = []; // Clear player projectiles
+                bossHealthBar.style.display = 'none';
+                nextBossScore += 50000; // Set next trigger point
+            }
+
+            // --- Update Logic (per tick) ---
+
+            function update(dt) {
+                if (gameState === 'GAME_OVER' || gameState === 'START') return;
+
+                // 1. Update Score and Difficulty
+                const previousScoreMultiple = Math.floor(score / 5000);
+                
+                // Score gain increased to 1k per second
+                score += Math.round(dt * BASE_SCORE_RATE); 
+                scoreDisplay.textContent = score;
+
+                // Check for Boss Trigger
+                if (gameState === 'PLAYING' && score >= nextBossScore) {
+                    startBossFight();
+                }
+
+                // Increase difficulty slightly over time (based on 5k score increments)
+                if (gameState === 'PLAYING' && Math.floor(score / 5000) > previousScoreMultiple) {
+                    asteroidSpawnInterval = Math.max(200, asteroidSpawnInterval - 20);
+                    maxAsteroids = Math.min(50, maxAsteroids + 1);
+                }
+
+                // 2. Update Player Position
+                player.x += player.velocity.x * dt;
+                player.y += player.velocity.y * dt;
+                player.x = Math.max(player.radius, Math.min(canvas.width - player.radius, player.x));
+                player.y = Math.max(player.radius, Math.min(canvas.height - player.radius, player.y));
+                player.velocity.x *= 0.95;
+                player.velocity.y *= 0.95;
+
+                // 3. Update Engine Trail
+                if (score % 2 === 0) { 
+                    trail.push({ 
+                        x: player.x, y: player.y + player.radius, size: 4, life: 1.0, 
+                        color: Math.random() < 0.5 ? '#f97316' : '#fcd34d'
+                    });
+                }
+                for(let i = trail.length - 1; i >= 0; i--) {
+                    const p = trail[i];
+                    p.y += 100 * dt; 
+                    p.life -= dt * 2; 
+                    if (p.life <= 0) {
+                        trail.splice(i, 1);
+                    }
+                }
+
+                // 4. Update Asteroids (Only in PLAYING state)
+                if (gameState === 'PLAYING') {
+                    lastAsteroidSpawn += dt * 1000;
+                    if (lastAsteroidSpawn >= asteroidSpawnInterval && asteroids.length < maxAsteroids) {
+                        asteroids.push({
+                            x: Math.random() * canvas.width, y: -10,
+                            radius: Math.random() * 15 + 10,
+                            speed: Math.random() * 100 + 150,
+                            color: `hsl(${Math.random() * 60 + 30}, 80%, 60%)`
+                        });
+                        lastAsteroidSpawn = 0;
+                    }
+                }
+
+                // 5. Update Asteroids/Boss Missiles and Check Player Collisions
+                const hazards = (gameState === 'PLAYING') ? asteroids : bossBullets;
+                for (let i = hazards.length - 1; i >= 0; i--) {
+                    const hazard = hazards[i];
+                    hazard.y += (hazard.speed || 150) * dt; // Asteroids have speed, missiles too
+                    
+                    const dx = player.x - hazard.x;
+                    const dy = player.y - hazard.y;
+                    let distance = Math.sqrt(dx * dx + dy * dy);
+                    let radiiSum = player.radius + (hazard.radius || hazard.size);
+
+                    if (distance < radiiSum) {
+                        gameOver();
+                        return;
+                    }
+
+                    if (hazard.y > canvas.height + radiiSum) {
+                        hazards.splice(i, 1);
+                    }
+                }
+
+                // 6. Boss Fight Logic
+                if (gameState === 'BOSS_FIGHT' && boss) {
+                    // Boss Movement (slowly tracks player)
+                    const targetX = player.x;
+                    const dx = targetX - boss.x;
+                    boss.x += dx * dt * 0.5; // 50% of the distance per second
+
+                    // Boss Firing
+                    lastBossFireTime += dt;
+                    if (lastBossFireTime >= BOSS_FIRE_RATE) {
+                        bossBullets.push({
+                            x: boss.x,
+                            y: boss.y + boss.height / 2,
+                            radius: 8,
+                            speed: 300
+                        });
+                        lastBossFireTime = 0;
+                    }
+
+                    // Boss Health Check
+                    if (boss.health <= 0) {
+                        endBossFight();
+                    }
+                }
+
+                // 7. Player Bullet Update and Boss/Hazard Collision
+                for(let i = playerBullets.length - 1; i >= 0; i--) {
+                    const bullet = playerBullets[i];
+                    bullet.y -= bullet.speed * dt;
+                    
+                    let hit = false;
+
+                    // Collision with Boss (only in BOSS_FIGHT state)
+                    if (isBossActive && 
+                        bullet.x > boss.x - boss.width / 2 && 
+                        bullet.x < boss.x + boss.width / 2 &&
+                        bullet.y > boss.y - boss.height / 2 &&
+                        bullet.y < boss.y + boss.height / 2) 
+                    {
+                        boss.health -= 50; // Damage the boss
+                        bossHealthFill.style.width = `${(boss.health / BOSS_MAX_HEALTH) * 100}%`;
+                        hit = true;
+                    } 
+                    
+                    // Collision with Asteroid (just for fun outside of boss fight)
+                    if (gameState === 'PLAYING') {
+                        for (let j = asteroids.length - 1; j >= 0; j--) {
+                            const asteroid = asteroids[j];
+                            const dx = bullet.x - asteroid.x;
+                            const dy = bullet.y - asteroid.y;
+                            const distance = Math.sqrt(dx * dx + dy * dy);
+                            if (distance < asteroid.radius + bullet.radius) {
+                                asteroids.splice(j, 1);
+                                hit = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    // Remove bullet if it hits something or goes off screen
+                    if (hit || bullet.y < -bullet.radius) {
+                        playerBullets.splice(i, 1);
+                    }
+                }
+            }
+
+            // --- Rendering ---
+
+            function render() {
+                // Background clear
+                ctx.fillStyle = '#020617'; 
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                // Draw Starfield (scrolling background)
+                ctx.fillStyle = '#f0f9ff'; 
+                for (const star of stars) {
+                    ctx.globalAlpha = star.opacity;
+                    ctx.beginPath();
+                    ctx.arc(star.x, star.y, star.radius, 0, Math.PI * 2);
+                    ctx.fill();
+                    star.y += star.speed * (accumulator / step) * 0.1; 
+                    if (star.y > canvas.height) {
+                        star.y = 0;
+                        star.x = Math.random() * canvas.width;
+                    }
+                }
+                ctx.globalAlpha = 1.0;
+
+                // Draw Trail
+                for (const p of trail) {
+                    ctx.globalAlpha = p.life * 0.8;
+                    ctx.fillStyle = p.color;
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.globalAlpha = 1.0;
+
+                // Draw Boss Missiles (if active)
+                for (const bullet of bossBullets) {
+                    ctx.fillStyle = '#f87171'; // Red-400
+                    ctx.beginPath();
+                    ctx.arc(bullet.x, bullet.y, bullet.radius, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // Draw Asteroids
+                for (const asteroid of asteroids) {
+                    ctx.fillStyle = asteroid.color;
+                    ctx.beginPath();
+                    ctx.arc(asteroid.x, asteroid.y, asteroid.radius, 0, Math.PI * 2);
+                    ctx.fill();
+                    // Simple "crater" detail
+                    ctx.fillStyle = '#1e293b'; 
+                    ctx.beginPath();
+                    ctx.arc(asteroid.x + asteroid.radius * 0.3, asteroid.y - asteroid.radius * 0.3, asteroid.radius * 0.2, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(asteroid.x - asteroid.radius * 0.4, asteroid.y + asteroid.radius * 0.4, asteroid.radius * 0.15, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // Draw Player Bullets
+                for (const bullet of playerBullets) {
+                    ctx.fillStyle = '#60a5fa'; // Blue-400
+                    ctx.beginPath();
+                    ctx.rect(bullet.x - 2, bullet.y - bullet.radius, 4, bullet.radius * 2);
+                    ctx.fill();
+                }
+                
+                // Draw Boss (if active)
+                if (boss) {
+                    ctx.fillStyle = boss.color;
+                    ctx.strokeStyle = '#f8fafc';
+                    ctx.lineWidth = 4;
+                    ctx.fillRect(boss.x - boss.width / 2, boss.y - boss.height / 2, boss.width, boss.height);
+                    ctx.strokeRect(boss.x - boss.width / 2, boss.y - boss.height / 2, boss.width, boss.height);
+                }
+
+
+                // Draw Player (a stylized ship)
+                ctx.fillStyle = player.color;
+                ctx.strokeStyle = '#f8fafc'; 
+                ctx.lineWidth = 3;
+
+                // Draw ship body (triangle)
+                ctx.beginPath();
+                ctx.moveTo(player.x, player.y - player.radius); // Top tip
+                ctx.lineTo(player.x - player.radius, player.y + player.radius); // Bottom left
+                ctx.lineTo(player.x + player.radius, player.y + player.radius); // Bottom right
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
+
+                // Draw engine flame (static part)
+                ctx.fillStyle = '#f97316'; 
+                ctx.beginPath();
+                ctx.moveTo(player.x - player.radius * 0.5, player.y + player.radius);
+                ctx.lineTo(player.x + player.radius * 0.5, player.y + player.radius);
+                ctx.lineTo(player.x, player.y + player.radius * 2);
+                ctx.fill();
+            }
+
+            // --- Game Loop (Fixed Timestep) ---
+
+            function gameLoop(currentTime) {
+                if (gameState === 'PLAYING' || gameState === 'BOSS_FIGHT') {
+                    const frameTime = currentTime - lastTime;
+                    lastTime = currentTime;
+                    
+                    accumulator += frameTime;
+
+                    while (accumulator >= step) {
+                        update(step / 1000); 
+                        accumulator -= step;
+                    }
+
+                    render();
+                    animationFrameId = requestAnimationFrame(gameLoop);
+                } else if (gameState === 'START' || gameState === 'GAME_OVER') {
+                    render();
+                    animationFrameId = requestAnimationFrame(gameLoop);
+                }
+            }
+
+            // --- Touch/Mouse Input Handling ---
+            
+            let lastTouchX = -1;
+            let lastTouchY = -1;
+
+            /**
+             * Handles touch/click start: movement drag OR firing a bullet.
+             * @param {Event} e - Touch/Mouse event.
+             */
+            function handleTouchStart(e) {
+                e.preventDefault();
+                
+                if (gameState !== 'PLAYING' && gameState !== 'BOSS_FIGHT') {
+                    startGame();
+                    return;
+                }
+
+                const touch = e.changedTouches ? e.changedTouches[0] : e;
+                const currentTime = performance.now() / 1000; // Get time in seconds
+
+                // Fire a bullet when the player taps/clicks, applying the cooldown
+                if ((gameState === 'BOSS_FIGHT' || gameState === 'PLAYING') && currentTime - lastFireTime >= FIRE_COOLDOWN) {
+                    playerBullets.push({
+                        x: player.x,
+                        y: player.y,
+                        radius: 5,
+                        speed: 700 // Very fast laser
+                    });
+                    lastFireTime = currentTime; // Update the last fire time
+                }
+
+                // Initialize drag for movement
+                lastTouchX = touch.clientX;
+                lastTouchY = touch.clientY;
+            }
+
+            /**
+             * Handles continuous touch/drag movement.
+             * @param {Event} e - Touch/Mouse event.
+             */
+            function handleTouchMove(e) {
+                if (gameState !== 'PLAYING' && gameState !== 'BOSS_FIGHT') return;
+                e.preventDefault();
+
+                const touch = e.changedTouches ? e.changedTouches[0] : e;
+                const currentTouchX = touch.clientX;
+                const currentTouchY = touch.clientY;
+                
+                const dx = (currentTouchX - lastTouchX);
+                const dy = (currentTouchY - lastTouchY);
+                
+                // Sensitivity for movement (still 15 for quick response)
+                const sensitivity = 15; 
+                player.velocity.x = dx * sensitivity;
+                player.velocity.y = dy * sensitivity;
+
+                lastTouchX = currentTouchX;
+                lastTouchY = currentTouchY;
+            }
+
+            // Mouse event handlers for desktop testing
+            container.addEventListener('mousedown', handleTouchStart);
+            container.addEventListener('mousemove', handleTouchMove);
+            container.addEventListener('mouseup', () => {
+                player.velocity = { x: 0, y: 0 };
+            });
+
+            // Primary Touch Event Listeners
+            container.addEventListener('touchstart', handleTouchStart, { passive: false });
+            container.addEventListener('touchmove', handleTouchMove, { passive: false });
+            container.addEventListener('touchend', () => {
+                player.velocity = { x: 0, y: 0 };
+            });
+
+
+            // --- Initialization ---
+            startButton.addEventListener('click', startGame);
+            
+            window.addEventListener('resize', resizeCanvas);
+            
+            window.onload = function() {
+                resizeCanvas();
+                showMessage(
+                    'ASTRO-DODGE', 
+                    'Tap and drag the screen to move your ship. Tap/Click anywhere to fire! Survive the asteroids to meet the boss.', 
+                    'START GAME'
+                );
+                // Start a render loop immediately to display the starfield and message box
+                lastTime = performance.now();
+                animationFrameId = requestAnimationFrame(gameLoop); 
+            }
+        })();
+    </script>
+</body>
+</html>
